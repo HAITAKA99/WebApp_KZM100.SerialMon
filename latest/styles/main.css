@@ -228,6 +228,17 @@ body {
   box-shadow: 0 0 8px var(--accent-yellow);
 }
 
+.connection-status-dot.reconnecting {
+  background-color: var(--accent-yellow);
+  box-shadow: 0 0 8px var(--accent-yellow);
+  animation: pulse-status-dot 0.9s infinite alternate;
+}
+
+@keyframes pulse-status-dot {
+  from { opacity: 0.35; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1.1); }
+}
+
 /* メインコンテンツレイアウト */
 .app-main {
   display: flex;
@@ -717,7 +728,7 @@ body {
 
 .console-table-header {
   display: grid;
-  grid-template-columns: 180px 100px 90px 90px 70px 1fr;
+  grid-template-columns: 180px 100px 90px 90px 76px 1fr;
   padding: 4px 12px;
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
@@ -751,7 +762,7 @@ body {
 
 .console-row {
   display: grid;
-  grid-template-columns: 180px 100px 90px 90px 70px 1fr;
+  grid-template-columns: 180px 100px 90px 90px 76px 1fr;
   padding: 3px 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.03);
   align-items: center;
@@ -767,6 +778,11 @@ body {
   color: #fca5a5;
 }
 
+.console-row.row-invalid {
+  background-color: rgba(234, 179, 8, 0.14);
+  color: #fde047;
+}
+
 .col-speed.val-error {
   color: var(--accent-red);
   font-weight: 700;
@@ -779,6 +795,11 @@ body {
 
 .badge-err {
   color: var(--accent-red);
+  font-weight: 700;
+}
+
+.badge-invalid {
+  color: var(--accent-yellow);
   font-weight: 700;
 }
 
@@ -807,6 +828,7 @@ body {
 .footer-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -852,6 +874,55 @@ body {
 
 .btn-csv:hover {
   filter: brightness(1.1);
+}
+
+/* モーダルダイアログ（ログ消去選択） */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(11, 19, 41, 0.78);
+  backdrop-filter: blur(3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 16px;
+}
+
+.modal-overlay[hidden] {
+  display: none !important;
+}
+
+.modal-dialog {
+  background-color: var(--bg-card);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  padding: 20px 24px;
+  max-width: 400px;
+  width: 100%;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-title {
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.modal-message {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.modal-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 4px;
 }
 
 /* 16:9 大画面およびデスクトップ表示（全画面表示最適化） */
@@ -942,7 +1013,7 @@ body {
     height: 320px;
   }
   .console-table-header, .console-row {
-    grid-template-columns: 120px 70px 60px 60px 50px 1fr;
+    grid-template-columns: 120px 70px 60px 60px 60px 1fr;
     font-size: 0.72rem;
   }
   .app-footer {
