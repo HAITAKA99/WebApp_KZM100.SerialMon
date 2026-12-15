@@ -9,6 +9,8 @@
  */
 
 import { parsePacket } from '../src/serial/packet-parser.js';
+import { SerialManager, SERIAL_BUFFER_SIZE } from '../src/serial/serial-manager.js';
+import { ConsoleViewer } from '../src/components/console-viewer.js';
 import { ChartAggregator, calculateVectorMeanDirection, calculateAveragePoint } from '../src/data/aggregator.js';
 import { StorageManager, LONG_TERM_INTERVAL_MS } from '../src/storage/db.js';
 import { exportToCsv, exportLongTermToCsv } from '../src/export/csv-exporter.js';
@@ -514,6 +516,288 @@ async function runSimulation() {
   if (after3yClear7d.length !== 1 || after3yClear3y.length !== 0) {
     throw new Error('3年間ログ消去時に7日間ログが保持されていません');
   }
+
+  // Issue #54: ConsoleViewer.addPacket() の不正フォーマット行耐性 + 自動再接続 + bufferSize 64KB + Wake Lock 検証
+  console.log('\n--- Issue #54: 不正パケット(INVALID)表示・自動再接続・bufferSize拡大・WakeLock テスト ---');
+
+  // 1. 実クラス ConsoleViewer による不正フォーマット行（FORMAT_MISMATCH / OUT_OF_RANGE / HTML特殊文字）テスト
+  const realConsoleContainer = new MockElement('div');
+  realConsoleContainer.querySelector = (sel) => {
+    const el = new MockElement('div');
+    el.id = sel.slice(1);
+    el.addEventListener = () => {};
+    return el;
+  };
+  const realConsole = new ConsoleViewer(realConsoleContainer, 200);
+  realConsole.bodyEl.appendChild(realConsole.placeholderEl);
+
+  const invalidNoisePacket = parsePacket('GARBAGE_<script>alert(1)</script>');
+  const outOfRangePacket = parsePacket('12.3[m/s],999,+20.0');
+  const sensorErrPacket = parsePacket('99.9[m/s],000,+20.0');
+  const normalValidPacket = parsePacket('03.5[m/s],180,+15.2');
+
+  realConsole.addPacket(invalidNoisePacket);
+  realConsole.addPacket(outOfRangePacket);
+  realConsole.addPacket(sensorErrPacket);
+  realConsole.addPacket(normalValidPacket);
+
+  if (realConsole.bodyEl.children.length !== 4) {
+    throw new Error(`ConsoleViewer の行追加数が不正です: ${realConsole.bodyEl.children.length}`);
+  }
+
+  const row0Html = realConsole.bodyEl.children[0].innerHTML;
+  const row0Class = realConsole.bodyEl.children[0].className;
+  if (
+    !row0Class.includes('row-invalid') ||
+    !row0Html.includes('badge-invalid') ||
+    !row0Html.includes('INVALID') ||
+    row0Html.includes('<script>') ||
+    !row0Html.includes('&lt;script&gt;alert(1)&lt;/script&gt;') ||
+    row0Html.includes('undefined')
+  ) {
+    throw new Error(`不正パケット行のHTML出力またはエスケープが不正です: ${row0Html}`);
+  }
+
+  // 250件連続で不正パケットと正常パケットを混在投入してもクラッシュせず200件上限を維持すること
+  for (let i = 0; i < 250; i++) {
+    realConsole.addPacket(i % 3 === 0 ? parsePacket(`BROKEN_LINE_${i}`) : parsePacket('02.1[m/s],045,+12.3'));
+  }
+  if (realConsole.bodyEl.children.length !== 200 || realConsole.items.length !== 200) {
+    throw new Error('不正パケット混在時のConsoleViewer 200件上限維持に失敗しました');
+  }
+  console.log('ConsoleViewer 不正フォーマット行耐性 & HTMLエスケープ検証: OK');
+
+  // 2. 実クラス SerialManager による bufferSize=65536, Wake Lock, ストリーム復帰, 自動再接続テスト
+  const encoder = new TextEncoder();
+  function createControllablePort(usbVendorId = 0x0403, usbProductId = 0x6001) {
+    let queue = [];
+    let pendingResolve = null;
+    let pendingReject = null;
+
+    const makeReadable = () => ({
+      getReader() {
+        return {
+          read() {
+            if (queue.length > 0) {
+              const next = queue.shift();
+              if (next.type === 'error') return Promise.reject(next.err);
+              if (next.type === 'done') return Promise.resolve({ value: undefined, done: true });
+              return Promise.resolve({ value: next.value, done: false });
+            }
+            return new Promise((resolve, reject) => {
+              pendingResolve = resolve;
+              pendingReject = reject;
+            });
+          },
+          cancel() {
+            if (pendingResolve) {
+              const r = pendingResolve;
+              pendingResolve = null;
+              pendingReject = null;
+              r({ value: undefined, done: true });
+            }
+            return Promise.resolve();
+          },
+          releaseLock() {}
+        };
+      }
+    });
+
+    const port = {
+      readable: null,
+      writable: null,
+      openOptions: null,
+      closedCount: 0,
+      getInfo() {
+        return { usbVendorId, usbProductId };
+      },
+      async open(opts) {
+        this.openOptions = opts;
+        this.readable = makeReadable();
+      },
+      async close() {
+        this.closedCount++;
+        this.readable = null;
+      },
+      pushText(text) {
+        const chunk = encoder.encode(text);
+        if (pendingResolve) {
+          const r = pendingResolve;
+          pendingResolve = null;
+          pendingReject = null;
+          r({ value: chunk, done: false });
+        } else {
+          queue.push({ type: 'data', value: chunk });
+        }
+      },
+      triggerStreamError(name, message, keepReadable = false) {
+        const err = new Error(message);
+        err.name = name;
+        if (keepReadable) {
+          this.readable = makeReadable();
+        } else {
+          this.readable = null;
+        }
+        if (pendingReject) {
+          const rej = pendingReject;
+          pendingResolve = null;
+          pendingReject = null;
+          rej(err);
+        } else {
+          queue.push({ type: 'error', err });
+        }
+      }
+    };
+    return port;
+  }
+
+  const serialListeners = new Map();
+  const docListeners = new Map();
+  let grantedPorts = [];
+  let currentRequestedPort = createControllablePort();
+  grantedPorts = [currentRequestedPort];
+
+  let wakeLockRequestCount = 0;
+  let lastSentinel = null;
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: {
+      serial: {
+        async requestPort() {
+          return currentRequestedPort;
+        },
+        async getPorts() {
+          return grantedPorts;
+        },
+        addEventListener(type, fn) {
+          if (!serialListeners.has(type)) serialListeners.set(type, new Set());
+          serialListeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+          if (serialListeners.has(type)) serialListeners.get(type).delete(fn);
+        },
+        dispatchConnect(port) {
+          const set = serialListeners.get('connect');
+          if (set) {
+            for (const fn of set) fn({ type: 'connect', target: port, port });
+          }
+        }
+      },
+      wakeLock: {
+        async request(type) {
+          if (type !== 'screen') throw new Error('Invalid wakeLock type');
+          wakeLockRequestCount++;
+          const releaseHandlers = [];
+          const sentinel = {
+            released: false,
+            addEventListener(ev, cb) {
+              if (ev === 'release') releaseHandlers.push(cb);
+            },
+            async release() {
+              this.released = true;
+              for (const cb of releaseHandlers) cb();
+            }
+          };
+          lastSentinel = sentinel;
+          return sentinel;
+        }
+      }
+    }
+  });
+
+  globalThis.document.visibilityState = 'visible';
+  globalThis.document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  globalThis.document.removeEventListener = (type, fn) => {
+    if (docListeners.has(type)) docListeners.get(type).delete(fn);
+  };
+
+  const sm = new SerialManager();
+  const statusHistory = [];
+  const receivedPackets = [];
+
+  sm.onStatusChange = (status, state) => {
+    statusHistory.push({ status, ...state });
+  };
+  sm.onPacketReceived = (pkt) => {
+    realConsole.addPacket(pkt);
+    receivedPackets.push(pkt);
+  };
+
+  await sm.connect();
+  if (!currentRequestedPort.openOptions || currentRequestedPort.openOptions.bufferSize !== SERIAL_BUFFER_SIZE || SERIAL_BUFFER_SIZE !== 65536) {
+    throw new Error(`bufferSize が 65536 に設定されていません: ${JSON.stringify(currentRequestedPort.openOptions)}`);
+  }
+  if (wakeLockRequestCount !== 1 || !lastSentinel || lastSentinel.released) {
+    throw new Error('接続時に Screen Wake Lock が取得されていません');
+  }
+
+  // 不正行と正常行が連続するチャンクを流し、両方処理され接続が継続することを確認
+  currentRequestedPort.pushText('CORRUPTED_NOISE\r\n04.2[m/s],120,+18.5\r\n');
+  await new Promise((r) => setTimeout(r, 30));
+  if (receivedPackets.length !== 2 || receivedPackets[0].isValid !== false || receivedPackets[1].speed !== 4.2) {
+    throw new Error('ノイズ混在チャンクの受信処理に失敗しました');
+  }
+
+  // 非致命的な FramingError 発生時に切断せず 150ms 待機後に復帰できることを確認
+  currentRequestedPort.triggerStreamError('FramingError', 'Framing error', true);
+  await new Promise((r) => setTimeout(r, 220));
+  currentRequestedPort.pushText('05.1[m/s],135,+19.0\r\n');
+  await new Promise((r) => setTimeout(r, 30));
+  if (!sm.isConnected || receivedPackets.length !== 3 || receivedPackets[2].speed !== 5.1) {
+    throw new Error('FramingError からのストリーム継続復帰に失敗しました');
+  }
+
+  // NetworkError: The device has been lost. による異常切断 → reconnecting 状態遷移 → 自動再接続の検証
+  grantedPorts = []; // 一瞬OSからポートが消えた状態をシミュレート
+  currentRequestedPort.triggerStreamError('NetworkError', 'The device has been lost.', false);
+  await new Promise((r) => setTimeout(r, 50));
+
+  if (sm.isConnected || !sm.isReconnecting || statusHistory[statusHistory.length - 1].status !== 'reconnecting') {
+    throw new Error(`異常切断時に reconnecting 状態へ遷移していません: ${JSON.stringify(statusHistory[statusHistory.length - 1])}`);
+  }
+
+  // USBシリアルデバイスが再認識され connect イベントが発火したケースをシミュレート
+  const reenumeratedPort = createControllablePort(0x0403, 0x6001);
+  grantedPorts = [reenumeratedPort];
+  globalThis.navigator.serial.dispatchConnect(reenumeratedPort);
+  await new Promise((r) => setTimeout(r, 220));
+
+  if (!sm.isConnected || sm.isReconnecting || statusHistory[statusHistory.length - 1].status !== 'connected') {
+    throw new Error('ポート再認識後の自動再接続に失敗しました');
+  }
+  if (!reenumeratedPort.openOptions || reenumeratedPort.openOptions.bufferSize !== 65536) {
+    throw new Error('自動再接続時の bufferSize が 65536 になっていません');
+  }
+
+  reenumeratedPort.pushText('06.8[m/s],210,+19.4\r\n');
+  await new Promise((r) => setTimeout(r, 30));
+  if (receivedPackets.length !== 4 || receivedPackets[3].speed !== 6.8) {
+    throw new Error('自動再接続後のデータ受信再開に失敗しました');
+  }
+
+  // タブ非表示→再表示(visibilitychange)時の Wake Lock 自動再取得を確認
+  await lastSentinel.release();
+  globalThis.document.visibilityState = 'visible';
+  for (const fn of (docListeners.get('visibilitychange') || [])) fn();
+  await new Promise((r) => setTimeout(r, 20));
+  if (wakeLockRequestCount !== 2 || !lastSentinel || lastSentinel.released) {
+    throw new Error('visibilitychange 時の Screen Wake Lock 再取得に失敗しました');
+  }
+
+  // ユーザー手動切断時は自動再接続に入らず即 disconnected となり Wake Lock が解放されること
+  await sm.disconnect();
+  if (sm.isConnected || sm.isReconnecting || statusHistory[statusHistory.length - 1].status !== 'disconnected') {
+    throw new Error('手動切断後に disconnected 状態になっていません');
+  }
+  if (!lastSentinel.released) {
+    throw new Error('手動切断時に Screen Wake Lock が解放されていません');
+  }
+  console.log(`SerialManager 自動再接続・bufferSize(${SERIAL_BUFFER_SIZE}B)・WakeLock検証: OK`);
 
   const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(2);
   console.log('\n====================================================');

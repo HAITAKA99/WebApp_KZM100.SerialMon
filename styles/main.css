@@ -228,6 +228,17 @@ body {
   box-shadow: 0 0 8px var(--accent-yellow);
 }
 
+.connection-status-dot.reconnecting {
+  background-color: var(--accent-yellow);
+  box-shadow: 0 0 8px var(--accent-yellow);
+  animation: pulse-status-dot 0.9s infinite alternate;
+}
+
+@keyframes pulse-status-dot {
+  from { opacity: 0.35; transform: scale(0.9); }
+  to { opacity: 1; transform: scale(1.1); }
+}
+
 /* メインコンテンツレイアウト */
 .app-main {
   display: flex;
@@ -717,7 +728,7 @@ body {
 
 .console-table-header {
   display: grid;
-  grid-template-columns: 180px 100px 90px 90px 70px 1fr;
+  grid-template-columns: 180px 100px 90px 90px 76px 1fr;
   padding: 4px 12px;
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
@@ -751,7 +762,7 @@ body {
 
 .console-row {
   display: grid;
-  grid-template-columns: 180px 100px 90px 90px 70px 1fr;
+  grid-template-columns: 180px 100px 90px 90px 76px 1fr;
   padding: 3px 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.03);
   align-items: center;
@@ -767,6 +778,11 @@ body {
   color: #fca5a5;
 }
 
+.console-row.row-invalid {
+  background-color: rgba(234, 179, 8, 0.14);
+  color: #fde047;
+}
+
 .col-speed.val-error {
   color: var(--accent-red);
   font-weight: 700;
@@ -779,6 +795,11 @@ body {
 
 .badge-err {
   color: var(--accent-red);
+  font-weight: 700;
+}
+
+.badge-invalid {
+  color: var(--accent-yellow);
   font-weight: 700;
 }
 
@@ -992,7 +1013,7 @@ body {
     height: 320px;
   }
   .console-table-header, .console-row {
-    grid-template-columns: 120px 70px 60px 60px 50px 1fr;
+    grid-template-columns: 120px 70px 60px 60px 60px 1fr;
     font-size: 0.72rem;
   }
   .app-footer {
