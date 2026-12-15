@@ -74,6 +74,21 @@ export class ConsoleViewer {
   }
 
   /**
+   * HTML特殊文字のエスケープ（シリアルノイズ混入時のDOM破損防止）
+   * @param {string} str
+   * @returns {string}
+   * @private
+   */
+  _escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /**
    * パケットを行として追加
    * @param {object} packet - parsePacket の戻り値
    */
@@ -84,14 +99,32 @@ export class ConsoleViewer {
       this.bodyEl.removeChild(this.placeholderEl);
     }
 
+    const isValid = Boolean(packet.isValid);
+    const isError = isValid && Boolean(packet.isError);
+
+    let speedStr = '----';
+    let dirDisplay = '---';
+    let tempStr = '-----';
+
+    if (isValid) {
+      speedStr = packet.speedStr || (typeof packet.speed === 'number' ? packet.speed.toFixed(1).padStart(4, '0') : '----');
+      const dirStr = packet.dirStr || (typeof packet.direction === 'number' ? String(packet.direction).padStart(3, '0') : '---');
+      dirDisplay = dirStr !== '---' ? `${dirStr}°` : '---';
+      tempStr = packet.tempStr || (
+        typeof packet.temperature === 'number'
+          ? (packet.temperature >= 0 ? `+${packet.temperature.toFixed(1).padStart(4, '0')}` : `-${Math.abs(packet.temperature).toFixed(1).padStart(4, '0')}`)
+          : '-----'
+      );
+    }
+
     const item = {
-      timestamp: packet.timestamp,
-      speedStr: packet.speedStr || packet.speed.toFixed(1).padStart(4, '0'),
-      dirStr: packet.dirStr || String(packet.direction).padStart(3, '0'),
-      tempStr: packet.tempStr || (packet.temperature >= 0 ? `+${packet.temperature.toFixed(1)}` : packet.temperature.toFixed(1)),
-      isError: packet.isError,
-      isValid: packet.isValid,
-      raw: packet.raw
+      timestamp: packet.timestamp || new Date(),
+      speedStr,
+      dirDisplay,
+      tempStr,
+      isError,
+      isValid,
+      raw: typeof packet.raw === 'string' ? packet.raw : String(packet.raw ?? '')
     };
 
     this.items.push(item);
@@ -106,18 +139,23 @@ export class ConsoleViewer {
 
     // DOMに行を追加
     const rowEl = document.createElement('div');
-    rowEl.className = `console-row ${item.isError ? 'row-error' : ''} ${!item.isValid ? 'row-invalid' : ''}`;
+    const rowClasses = ['console-row'];
+    if (item.isError) rowClasses.push('row-error');
+    if (!item.isValid) rowClasses.push('row-invalid');
+    rowEl.className = rowClasses.join(' ');
 
     const timeText = formatTimestamp(item.timestamp);
-    const statusText = item.isError ? 'ERR' : 'OK';
+    const statusText = !item.isValid ? 'INVALID' : (item.isError ? 'ERR' : 'OK');
+    const statusBadgeClass = !item.isValid ? 'badge-invalid' : (item.isError ? 'badge-err' : 'badge-ok');
+    const escapedRaw = this._escapeHtml(item.raw);
 
     rowEl.innerHTML = `
       <span class="col-time">${timeText}</span>
       <span class="col-speed ${item.isError ? 'val-error' : ''}">${item.speedStr}</span>
-      <span class="col-dir">${item.dirStr}°</span>
+      <span class="col-dir">${item.dirDisplay}</span>
       <span class="col-temp">${item.tempStr}</span>
-      <span class="col-status ${item.isError ? 'badge-err' : 'badge-ok'}">${statusText}</span>
-      <span class="col-raw">${item.raw}</span>
+      <span class="col-status ${statusBadgeClass}">${statusText}</span>
+      <span class="col-raw">${escapedRaw}</span>
     `;
 
     this.bodyEl.appendChild(rowEl);

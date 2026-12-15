@@ -128,11 +128,14 @@ class App {
   _bindEvents() {
     // 接続 / 切断ボタン
     this.btnConnect.addEventListener('click', async () => {
-      if (this.serialManager.isConnected) {
+      if (this.serialManager.isConnected || this.serialManager.isReconnecting) {
         await this.serialManager.disconnect();
       } else {
         try {
           await this.serialManager.connect();
+          if (typeof this.btnConnect.blur === 'function') {
+            this.btnConnect.blur();
+          }
         } catch (err) {
           if (err.name !== 'NotFoundError') {
             alert(`接続エラー: ${err.message}`);
@@ -377,6 +380,15 @@ class App {
       this.btnConnect.textContent = '切断';
       this.btnConnect.classList.remove('btn-primary');
       this.btnConnect.classList.add('btn-danger');
+      this.btnConnect.disabled = false;
+      this.btnDemo.disabled = true;
+    } else if (state.isReconnecting) {
+      this.statusDot.className = 'connection-status-dot reconnecting';
+      this.statusText.textContent = '再接続待機中...';
+      this.btnConnect.textContent = '切断';
+      this.btnConnect.classList.remove('btn-primary');
+      this.btnConnect.classList.add('btn-danger');
+      this.btnConnect.disabled = false;
       this.btnDemo.disabled = true;
     } else {
       this.statusDot.className = 'connection-status-dot';
